@@ -24,7 +24,7 @@ mkdir -p dist
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/$NAME"
-(cd "$PLUGIN_DIR" && tar --exclude="./dist" --exclude="./tests" --exclude="./patches" \
+(cd "$PLUGIN_DIR" && tar --exclude="./dist" --exclude="./tests" \
     --exclude="./.git" --exclude="./.github" --exclude="__pycache__" --exclude="*.pyc" \
     --exclude="./.venv" --exclude="./.pytest_cache" -cf - .) | tar -xf - -C "$STAGE/$NAME"
 

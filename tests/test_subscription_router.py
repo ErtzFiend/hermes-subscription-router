@@ -242,9 +242,10 @@ def test_real_quota_cache_shape(quota_setup, monkeypatch):
     assert chosen.id == "id-b"
 
 
-def test_provider_without_window_data_abstains(tmp_path, monkeypatch):
-    """A provider record with empty windows (e.g. openrouter) must abstain so
-    the pool keeps its default order instead of erroring."""
+def test_provider_without_window_data_uses_telemetry_fallback(tmp_path, monkeypatch):
+    """A provider record with empty windows (e.g. openrouter) must not error:
+    the selector falls back to pool-native load balancing (fewest request_count),
+    which with equal counts preserves the pool's default order."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     now = datetime.now(timezone.utc)
     cache_data = {

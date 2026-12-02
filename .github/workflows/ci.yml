@@ -18,7 +18,7 @@ jobs:
       - name: Fetch pinned Hermes base and apply the credential-pool seam
         run: |
           git clone --depth 1 https://github.com/NousResearch/hermes-agent.git /tmp/hermes
-          git -C /tmp/hermes fetch --depth 1 origin 2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19
+          git -C /tmp/hermes fetch --depth 1 origin a428f5344f777ccafe389c79d5b09384abef1437
           git -C /tmp/hermes checkout FETCH_HEAD
           git -C /tmp/hermes apply "$GITHUB_WORKSPACE/patches/router-core-seam.patch"
           grep -q register_credential_pool_strategy /tmp/hermes/agent/credential_pool.py

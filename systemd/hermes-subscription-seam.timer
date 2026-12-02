@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically re-assert the Hermes credential-pool strategy seam
+Documentation=file://%h/.hermes/plugins/subscription-router/README.md
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

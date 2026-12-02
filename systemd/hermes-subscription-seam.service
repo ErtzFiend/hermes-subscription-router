@@ -1,0 +1,8 @@
+[Unit]
+Description=Ensure the Hermes credential-pool strategy seam exists (subscription-router)
+Documentation=file://%h/.hermes/plugins/subscription-router/README.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.hermes/plugins/subscription-router/scripts/ensure_seam.sh

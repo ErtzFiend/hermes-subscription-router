@@ -1,7 +1,8 @@
 name: subscription-router
-version: 1.0.0
+version: 1.0.1
 description: "Quota-aware subscription account selection: Ending Soonest (default), Least remaining quota, or Most remaining quota, each configurable per weekly or session quota window, via Hermes credential-pool strategy keys."
-author: Jacob Hodge
+author: ErtzFiend
+license: MIT
 kind: backend
 provides_hooks: []
 platforms:

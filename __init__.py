@@ -8,8 +8,24 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from agent.delegation_provider import DelegationProvider, DelegationRouteError
-from agent.credential_pool import register_credential_pool_strategy, CredentialPool, PooledCredential
 from hermes_constants import get_hermes_home
+
+# Generic core seam: ``agent/credential_pool.py`` exposes a strategy registry
+# (``register_credential_pool_strategy``) that ``get_pool_strategy`` recognises
+# and ``CredentialPoolSelectionMixin._strategy_pick`` consults. The seam is a
+# local core addition (see patches/router-core-seam.patch); stock Hermes does
+# not ship it. ``hermes update`` autostashes local core edits and does not
+# restore them, which silently removes the seam and makes this import fail —
+# run scripts/ensure_seam.sh (installed as a timer) to re-apply it.
+try:
+    from agent.credential_pool import CREDENTIAL_POOL_STRATEGY_REGISTRY as _REGISTRY
+    from agent.credential_pool import register_credential_pool_strategy
+except ImportError as exc:  # pragma: no cover - depends on local core patch
+    raise ImportError(
+        "subscription-router: the credential-pool strategy seam is missing from "
+        "Hermes core (hermes update autostashes local core edits). "
+        "Re-apply patches/router-core-seam.patch (see scripts/ensure_seam.sh)."
+    ) from exc
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +35,7 @@ STRATEGY_MOST_QUOTA = "most remaining quota"
 
 WINDOW_WEEKLY = "weekly"
 WINDOW_SESSION = "session"
+
 
 def _load_quota_cache() -> Optional[dict[str, Any]]:
     try:
@@ -45,16 +62,47 @@ def _load_quota_cache() -> Optional[dict[str, Any]]:
         logger.debug("Failed to load quota cache: %s", exc)
         return None
 
+
+def _telemetry_fallback(strategy_type: str, candidates: list) -> Optional[Any]:
+    """Rank the pool's already-available entries when no quota cache is present.
+
+    ``candidates`` are entries the pool has already filtered to non-cooldown
+    (exhausted accounts with a future reset are removed upstream), so this only
+    has to spread load. ``request_count`` is the pool's own usage counter — the
+    same signal the built-in ``least_used`` strategy uses — so a lower count
+    means the account has served fewer requests and, all else equal, has more
+    quota left. This keeps failover working even when the Quota plugin (the
+    writer of ``quota_cache.json``) is not installed or its cache is stale.
+    """
+    if not candidates:
+        return None
+
+    def _count(entry: Any) -> int:
+        try:
+            return int(getattr(entry, "request_count", 0) or 0)
+        except Exception:
+            return 0
+
+    if strategy_type == "least_quota":
+        return max(candidates, key=_count)
+    # most_quota and ending_soonest both prefer the least-used account here:
+    # available entries share no meaningful reset ordering, and spreading load
+    # is what protects the account that would otherwise be burned first.
+    return min(candidates, key=_count)
+
+
 def _make_strategy_selector(strategy_type: str, window_type: str):
-    def selector(pool: CredentialPool, candidates: list[PooledCredential]) -> Optional[PooledCredential]:
+    def selector(pool, candidates: list):
         if not candidates:
             return None
         data = _load_quota_cache()
         if not data:
-            return None
+            # No fresh quota telemetry -> fall back to pool-native load balancing
+            # instead of abstaining, so subscription failover still works.
+            return _telemetry_fallback(strategy_type, candidates)
         providers = data.get("providers")
         if not isinstance(providers, dict):
-            return None
+            return _telemetry_fallback(strategy_type, candidates)
         provider_data = providers.get(pool.provider)
         if not isinstance(provider_data, dict):
             for p_key, p_val in providers.items():
@@ -62,7 +110,7 @@ def _make_strategy_selector(strategy_type: str, window_type: str):
                     provider_data = p_val
                     break
             if not isinstance(provider_data, dict):
-                return None
+                return _telemetry_fallback(strategy_type, candidates)
 
         raw_accounts = provider_data.get("accounts")
         if isinstance(raw_accounts, list):
@@ -72,7 +120,7 @@ def _make_strategy_selector(strategy_type: str, window_type: str):
 
         now = datetime.now(timezone.utc)
         now_ts = now.timestamp()
-        scored: list[tuple[float, int, PooledCredential]] = []
+        scored: list[tuple[float, int, Any]] = []
 
         for idx, candidate in enumerate(candidates):
             c_lbl = str(candidate.label or "").strip().lower()
@@ -159,7 +207,8 @@ def _make_strategy_selector(strategy_type: str, window_type: str):
                         pass
 
         if not scored:
-            return None
+            # Cache present but unusable for this provider/window -> telemetry.
+            return _telemetry_fallback(strategy_type, candidates)
 
         if strategy_type == "ending_soonest":
             scored.sort(key=lambda item: (item[0], item[1]))
@@ -171,11 +220,12 @@ def _make_strategy_selector(strategy_type: str, window_type: str):
         return scored[0][2]
     return selector
 
+
 # Register strategies for both window types and variants
-for w in (WINDOW_WEEKLY, WINDOW_SESSION):
-    register_credential_pool_strategy(f"ending_soonest:{w}", _make_strategy_selector("ending_soonest", w))
-    register_credential_pool_strategy(f"least_remaining_quota:{w}", _make_strategy_selector("least_quota", w))
-    register_credential_pool_strategy(f"most_remaining_quota:{w}", _make_strategy_selector("most_quota", w))
+for _w in (WINDOW_WEEKLY, WINDOW_SESSION):
+    register_credential_pool_strategy(f"ending_soonest:{_w}", _make_strategy_selector("ending_soonest", _w))
+    register_credential_pool_strategy(f"least_remaining_quota:{_w}", _make_strategy_selector("least_quota", _w))
+    register_credential_pool_strategy(f"most_remaining_quota:{_w}", _make_strategy_selector("most_quota", _w))
 
 # Default aliases
 register_credential_pool_strategy("ending_soonest", _make_strategy_selector("ending_soonest", WINDOW_WEEKLY))
@@ -218,7 +268,8 @@ class SubscriptionRouterBackend(DelegationProvider):
             "credential_pool.strategies.<provider>: 'ending_soonest:weekly' (default), "
             "'ending_soonest:session', 'least_remaining_quota:weekly', "
             "'least_remaining_quota:session', 'most_remaining_quota:weekly', or "
-            "'most_remaining_quota:session'."
+            "'most_remaining_quota:session'. Falls back to pool-native load balancing "
+            "when no fresh quota_cache.json is available."
         )
 
     def is_available(self) -> bool:
